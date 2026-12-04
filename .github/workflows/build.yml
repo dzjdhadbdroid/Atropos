@@ -1,0 +1,29 @@
+name: build-windows
+on:
+  workflow_dispatch: {}
+  release:
+    types: [published]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm install
+      - run: npx tauri icon app-icon.png
+      - run: npm run tauri build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atropos-windows
+          path: src-tauri/target/release/bundle/nsis/*.exe
+      - name: Joindre l'installateur à la release
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" src-tauri/target/release/bundle/nsis/*.exe --clobber
