@@ -177,6 +177,8 @@ def cmd_analyze(a):
     db = open_db(a.project)
     for mid, path, info in db.execute("SELECT id,path,info FROM media").fetchall():
         name = json.loads(info)["name"]
+        if (json.loads(info).get("audio_tracks") or 0) == 0:
+            print(f"[derush] {name} : pas de piste audio, ignoré"); continue
         if db.execute("SELECT 1 FROM words WHERE media_id=?", (mid,)).fetchone() and not a.force:
             print(f"[cache] {name}"); continue
         print(f"[derush] {name}")
@@ -184,6 +186,7 @@ def cmd_analyze(a):
             wav = str(Path(tmp) / "a.wav")
             extract_audio(path, wav, a.track)
             speech, words = run_vad(wav), transcribe_words(wav, a.model, a.lang, json.loads(info)["duration"])
+        decided = db.execute("SELECT type,start,end FROM issues WHERE media_id=? AND decision!='pending'", (mid,)).fetchall()
         for t in ("speech", "words", "issues"):
             db.execute(f"DELETE FROM {t} WHERE media_id=?" + (" AND decision='pending'" if t == "issues" else ""), (mid,))
         db.executemany("INSERT INTO speech VALUES(?,?,?)", [(mid, s, e) for s, e in speech])
@@ -191,6 +194,8 @@ def cmd_analyze(a):
                        [(mid, i, w["start"], w["end"], w["word"], w["prob"]) for i, w in enumerate(words)])
         found = (detect_pauses(words, a.min_pause) + detect_fillers(words) + detect_stutters(words)
                  + detect_repetitions(words) + detect_false_starts(words))
+        # une nouvelle analyse ne recrée pas une suggestion déjà tranchée par l'utilisateur (même type, mêmes temps)
+        found = [i for i in found if not any(t == i["type"] and min(e, i["end"]) - max(s, i["start"]) > 0 for t, s, e in decided)]
         db.executemany("INSERT INTO issues(media_id,type,start,end,text,confidence,suggestion,reason) VALUES(?,?,?,?,?,?,?,?)",
                        [(mid, i["type"], i["start"], i["end"], i["text"], i["confidence"], i["suggestion"], i["reason"]) for i in found])
         db.commit()

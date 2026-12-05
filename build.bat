@@ -5,6 +5,7 @@ echo === Compilation de l'installateur ATROPOS (une seule fois) ===
 where node >nul 2>nul || (echo Node.js est requis : https://nodejs.org & pause & exit /b 1)
 where cargo >nul 2>nul || (echo Rust est requis : https://rustup.rs & pause & exit /b 1)
 call npm install || goto :err
+if not exist app-icon.png (call python make_icon.py)
 call npx tauri icon app-icon.png || goto :err
 call npm run tauri build || goto :err
 echo.

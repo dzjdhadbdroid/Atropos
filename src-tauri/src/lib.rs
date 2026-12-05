@@ -214,11 +214,27 @@ async fn run_job(app: AppHandle, args: Vec<String>, env: HashMap<String, String>
     .map_err(|e| e.to_string())?
 }
 
+/// Ouvre l'explorateur Windows en sélectionnant le fichier.
+#[tauri::command]
+fn reveal(path: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let mut c = cmd("explorer");
+        c.arg(format!("/select,{}", path));
+        c.spawn().map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![paths, env_status, setup_step, run_api, run_job])
+        .invoke_handler(tauri::generate_handler![paths, env_status, setup_step, run_api, run_job, reveal])
         .run(tauri::generate_context!())
         .expect("erreur au lancement d'ATROPOS");
 }

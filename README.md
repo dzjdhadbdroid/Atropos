@@ -30,11 +30,12 @@ ATROPOS affiche une liste de ce qui manque et un bouton **« Installer automatiq
 Si une étape n'est pas détectée juste après l'installation, ferme puis rouvre ATROPOS et relance le bouton : Windows doit parfois recharger ses chemins.
 Le modèle de transcription Whisper se télécharge au premier usage.
 
-## Étape 4 — Utiliser
-1. **Projets** : donne un nom, choisis tes rushs, clique sur **Importer et tout analyser**. La barre de progression en bas suit les étapes.
-2. **Derush** : relis la transcription, clique une phrase pour aller au bon endroit de la vidéo, valide ou refuse les suggestions.
-3. **Auto Cut** : règle l'intensité, génère le montage, prévisualise-le, annule ou rétablis, réorganise ou modifie les passages.
-4. **Export** : exporte la timeline (FCPXML et EDL) et importe-la dans DaVinci Resolve (File → Import → Timeline).
+## Étape 4 — Utiliser (trois gestes)
+1. **Nouveau montage** : choisis tes vidéos. ATROPOS les analyse seul (barre de progression et étapes en clair).
+2. **Regarde et corrige** : le montage proposé se lit directement. À droite, la liste « À vérifier » : clique un point pour voir l'original à cet endroit, puis **Garder** ou **Couper**. Le style (**Naturel / Équilibré / Serré**) règle l'agressivité des coupes. Un bouton « Mettre à jour le montage » apparaît dès que tu changes quelque chose.
+3. **Exporter pour DaVinci Resolve** : un clic, puis suis les 3 lignes affichées (Fichier → Importer → Timeline).
+
+Tout le reste (précision de la transcription, langue, dossier des montages, clé du cloud, vérification de l'installation) est dans la roue dentée ⚙. Les détails techniques s'ouvrent avec « Détails » pendant un traitement. Les options rares (annuler, analyse cloud, avertissements) sont sous « Options avancées ».
 
 ## Limites connues
 - **Rien n'a été compilé ni exécuté.** Le TypeScript a seulement passé une vérification de syntaxe partielle, et le Rust n'a pas été vérifié. Attends-toi à des erreurs de compilation à corriger : envoie-les-moi telles quelles.

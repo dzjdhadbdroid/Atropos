@@ -31,7 +31,8 @@ VIDEO_DEFECTS = {"écran_noir", "image_figée", "plan_flou", "surexposé", "sous
                  "début_de_prise_inutilisable", "fin_de_prise_inutilisable"}
 BOTH_TRACKS = {"début_de_prise_inutilisable", "fin_de_prise_inutilisable"}  # coupent image ET son
 PARAM_KEYS = ["mode", "intensity", "min_silence", "select_level", "hesitation_tolerance", "breath",
-              "expressive_keep", "margin", "pad", "fade", "video_defects"]
+              "expressive_keep", "margin", "pad", "fade", "video_defects", "min_keep"]
+_ov = lambda a, b, c, d: max(0.0, min(b, d) - max(a, c))
 
 def merge(ranges):
     out = []
@@ -136,6 +137,11 @@ def generate(db, p):
         acuts += [(s, e) for s, e, act in ovr if act == "cut"]
         kept_ovr = [(s, e) for s, e, act in ovr if act == "keep"]
         mseg = [list(x) for x in subtract(keeps, merge(acuts), p.pad)]
+        # fragments parasites laissés entre deux coupes : trop courts et sans parole -> supprimés
+        min_keep = getattr(p, "min_keep", 0.35)
+        before = len(mseg)
+        mseg = [x for x in mseg if x[1] - x[0] >= min_keep or sum(_ov(w0, w1, x[0], x[1]) for w0, w1 in words) >= 0.15]
+        stats["slivers_dropped"] = stats.get("slivers_dropped", 0) + before - len(mseg)
         if kept_ovr:  # restauration manuelle : prioritaire sur toute coupe automatique
             mseg = merge(mseg + [list(x) for x in kept_ovr])
             vcuts = subtract(merge(vcuts), kept_ovr, 0.0) if vcuts else []
@@ -198,7 +204,8 @@ def export_edl_tracks(segs, medias, fps, path):
     rec, ev = 3600 * round(fps), []
     for mid, a, b, v in segs:
         si, so = round(a * fps), round(b * fps); ro = rec + so - si
-        ev += [("A", mid, si, so, rec, ro)] + ([("V", mid, si, so, rec, ro)] if v and medias[mid].get("width") else [])
+        ev += ([("A", mid, si, so, rec, ro)] if (medias[mid].get("audio_tracks") or 0) > 0 else []) \
+            + ([("V", mid, si, so, rec, ro)] if v and medias[mid].get("width") else [])
         rec = ro
     lines = ["TITLE: ATROPOS", "FCM: NON-DROP FRAME", ""]
     for n, (trk, mid, si, so, ri, ro) in enumerate(sorted(ev, key=lambda x: (x[0] != "V", x[4])), 1):
@@ -218,7 +225,9 @@ def cmd_preview(a):
         i, d = idx[mid], e - s
         parts.append(f"[{i}:v]trim={s:.3f}:{e:.3f},setpts=PTS-STARTPTS,{NORM}[v{k}]" if v and medias[mid].get("width")
                      else f"color=c=black:s=640x360:r=25:d={d:.3f},format=yuv420p,setsar=1[v{k}]")
-        af = f"[{i}:a]atrim={s:.3f}:{e:.3f},asetpts=PTS-STARTPTS,aformat=sample_rates=48000:channel_layouts=stereo"
+        af = (f"[{i}:a]atrim={s:.3f}:{e:.3f},asetpts=PTS-STARTPTS" if (medias[mid].get("audio_tracks") or 0) > 0
+              else f"anullsrc=r=48000:cl=stereo:d={d:.3f}")  # média sans son : silence de même durée
+        af += ",aformat=sample_rates=48000:channel_layouts=stereo"
         af += f",afade=t=in:st=0:d={fi}" if fi else ""
         af += f",afade=t=out:st={max(d - fo, 0):.3f}:d={fo}" if fo else ""
         parts.append(af + f"[a{k}]"); labels += f"[v{k}][a{k}]"
@@ -302,6 +311,7 @@ def main():
     s.add_argument("--hesitation-tolerance", type=float, default=0.8); s.add_argument("--breath", type=float, default=0.35)
     s.add_argument("--expressive-keep", type=float, default=1.5); s.add_argument("--margin", type=float, default=0.15)
     s.add_argument("--pad", type=float, default=0.05); s.add_argument("--fade", type=float, default=0.03)
+    s.add_argument("--min-keep", type=float, default=0.35, help="durée minimale d'un fragment sans parole entre deux coupes")
     s.add_argument("--video-defects", choices=["video", "both"], default="video", help="video = coupe l'image, garde le son")
     for n in ("show", "preview", "export"):
         s = add(n, {"show": cmd_show, "preview": cmd_preview, "export": cmd_export}[n]); s.add_argument("--version", type=int)

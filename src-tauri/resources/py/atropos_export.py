@@ -134,6 +134,8 @@ def compat_report(segs, medias, warns, fades_on, formats_done):
          "- Points d'entrée/sortie, durées, ordre des clips, pistes V et A distinctes", "", "## Limites connues"]
     if gaps:
         L.append(f"- {gaps} trou(s) vidéo : l'audio continue sans image. FCPXML : <gap> + <audio> en lane -1 (support par Resolve Free à VÉRIFIER) ; EDL : pas d'événement V.")
+    if any(abs(f - round(f)) > 0.01 for f in fps):
+        L.append(f"- Cadence fractionnaire {[f for f in fps if abs(f - round(f)) > 0.01]} (ex. 29,97) : l'EDL (non drop-frame) est approximatif, privilégie le FCPXML.")
     if len(fps) > 1:
         L.append(f"- Framerates mélangés {fps} : la timeline prend celui du premier média vidéo. Vérifier la synchro des clips d'un autre fps.")
     noaudio = [m["name"] for m in medias.values() if not has_audio(m)]

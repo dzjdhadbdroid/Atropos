@@ -143,6 +143,7 @@ def main():
     p.add_argument("--min-silence", type=float, default=0.8)
     p.add_argument("--margin", type=float, default=0.15)
     p.add_argument("--transcribe", action="store_true")
+    p.add_argument("--export", action="store_true", help="écrit aussi timeline_vN.edl/.fcpxml (ancien export)")
     a = p.parse_args()
 
     out = Path(a.out); out.mkdir(exist_ok=True)
@@ -170,9 +171,9 @@ def main():
 
     v = db.execute("INSERT INTO timeline_versions(params,clips) VALUES(?,?)",
                    (json.dumps(vars(a)), json.dumps(clips))).lastrowid
-    fps = medias[clips[0][0]]["fps"]
-    export_edl(clips, medias, fps, out / f"timeline_v{v}.edl")
-    export_fcpxml(clips, medias, medias[clips[0][0]]["fps_frac"], out / f"timeline_v{v}.fcpxml")
+    if a.export and clips:  # export historique de la V0 : facultatif (l'export Resolve est dans atropos_export.py)
+        export_edl(clips, medias, medias[clips[0][0]]["fps"], out / f"timeline_v{v}.edl")
+        export_fcpxml(clips, medias, medias[clips[0][0]]["fps_frac"], out / f"timeline_v{v}.fcpxml")
     db.commit()
     kept = sum(b - x for _, x, b in clips); total = sum(m["duration"] for m in medias.values())
     print(f"Version {v} : {kept:.1f}s conservées sur {total:.1f}s ({len(clips)} clips) -> {out}/")

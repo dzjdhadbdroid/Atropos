@@ -1,33 +1,39 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { ask, message, open } from "@tauri-apps/plugin-dialog";
-import { api, envStatus, getPaths, job, loadSettings, onLog, saveSettings, setupStep } from "./api";
-import type { DerushData, Env, FileRow, Media, Paths, Project, Settings, VersionDetail, Versions } from "./api";
+import { api, envStatus, getPaths, job, loadSettings, onLog, reveal, saveSettings, setupStep } from "./api";
+import type { Env, FileRow, Media, Paths, Project, ReviewData, ReviewItem, Settings, VersionDetail, Versions } from "./api";
 import "./App.css";
 
-type Tab = "accueil" | "projets" | "derush" | "autocut" | "export" | "parametres";
 type Exec = (label: string, args: string[], env?: Record<string, string>) => Promise<boolean>;
-type Ctx = { s: Settings; root: string; proj: Project | null; exec: Exec; tick: number; busy: string; apiKey: string };
+type Ctx = { s: Settings; root: string; exec: Exec; busy: string; tick: number; step: number; pct: number; apiKey: string; analyze: (files: string[], dir: string) => Promise<void> };
+type StyleKey = "naturel" | "equilibre" | "serre";
 
-const TABS: [Tab, string][] = [["accueil", "Accueil"], ["projets", "Projets"], ["derush", "Derush"], ["autocut", "Auto Cut"], ["export", "Export"], ["parametres", "Paramètres"]];
+const PIPE = "Analyse de vos vidéos";
 const MEDIA_EXT = ["mp4", "mov", "mkv", "avi", "wav", "mp3", "aac"];
-const tc = (t: number) => `${String(Math.floor(t / 60)).padStart(2, "0")}:${(t % 60).toFixed(1).padStart(4, "0")}`;
+const PHASES = ["Lecture des vidéos", "Écoute et transcription", "Analyse des images", "Choix des meilleurs passages", "Repérage des coupes", "Montage automatique", "Finalisation", "Préparation de l'export"];
+const STYLES: Record<StyleKey, { label: string; hint: string; args: string[] }> = {
+  naturel: { label: "Naturel", hint: "Garde les respirations et les pauses", args: ["--intensity", "0.3", "--select-level", "0", "--min-silence", "1.0", "--hesitation-tolerance", "1.2", "--breath", "0.45", "--margin", "0.2"] },
+  equilibre: { label: "Équilibré", hint: "Retire les longueurs évidentes", args: ["--intensity", "0.5", "--select-level", "1", "--min-silence", "0.8", "--hesitation-tolerance", "0.8", "--breath", "0.35", "--margin", "0.15"] },
+  serre: { label: "Serré", hint: "Montage dynamique, coupe davantage", args: ["--intensity", "0.9", "--select-level", "2", "--min-silence", "0.5", "--hesitation-tolerance", "0.5", "--breath", "0.25", "--margin", "0.1"] },
+};
 const sep = "\\";
-const whisper = (s: Settings) => s.model || "small";
+const tc = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
 
 export default function App() {
   const [s, setS] = useState<Settings>(loadSettings);
   const [P, setP] = useState<Paths | null>(null);
   const [env, setEnv] = useState<Env | null>(null);
   const [repair, setRepair] = useState(false);
-  const [tab, setTab] = useState<Tab>("accueil");
   const [proj, setProj] = useState<Project | null>(null);
   const [log, setLog] = useState<string[]>([]);
   const [busy, setBusy] = useState("");
   const [pct, setPct] = useState(0);
-  const [step, setStep] = useState("");
+  const [step, setStep] = useState(0);
   const [tick, setTick] = useState(0);
-  const [apiKey, setApiKey] = useState(""); // clé API : gardée en mémoire seulement, jamais enregistrée
+  const [apiKey, setApiKey] = useState(""); // gardée en mémoire seulement
+  const [panel, setPanel] = useState<"" | "settings" | "log">("");
 
   const push = useCallback((l: string) => setLog((p) => [...p.slice(-300), l]), []);
   useEffect(() => saveSettings(s), [s]);
@@ -39,8 +45,8 @@ export default function App() {
     let un: (() => void) | undefined;
     onLog((l) => {
       push(l);
-      const st = l.match(/=== (\d+)\/(\d+) (.*) ===/);
-      if (st) { setStep(`Étape ${st[1]}/${st[2]} : ${st[3]}`); setPct(0); return; }
+      const st = l.match(/=== (\d+)\/(\d+) /);
+      if (st) { setStep(Number(st[1])); setPct(0); return; }
       const m = l.match(/(\d{1,3}) ?%/);
       if (m) setPct(Math.min(100, Number(m[1])));
     }).then((f) => { un = f; });
@@ -48,7 +54,7 @@ export default function App() {
   }, [push]);
 
   const exec: Exec = useCallback(async (label, args, extraEnv = {}) => {
-    setBusy(label); setPct(0); setStep(""); push(`▶ ${label}`);
+    setBusy(label); setPct(0); setStep(0); push(`▶ ${label}`);
     try {
       await job(args, extraEnv);
       push("✔ terminé");
@@ -61,374 +67,307 @@ export default function App() {
     }
   }, [push]);
 
+  const analyze = useCallback(async (files: string[], dir: string) => {
+    const model = s.model ? ["--model", s.model] : [];
+    const ok = await exec(PIPE, ["atropos_all.py", ...files, "--out", dir, "--preset", "normal", "--lang", s.lang, ...model]);
+    if (ok) await exec("Préparation de l'aperçu", ["atropos_autocut.py", "preview", dir]);
+  }, [exec, s.model, s.lang]);
+
   const root = s.root || P?.root || "";
   const ready = !!env && env.scripts && env.python && env.venv && env.packages && env.ffmpeg;
-  if (!env || !P) return <div className="center-screen"><h1>ATROPOS</h1><p>Vérification de l'installation…</p></div>;
+  if (!env || !P) return <div className="center-screen"><h1>ATROPOS</h1><p>Un instant…</p></div>;
   if (!ready || repair) return <Setup env={env} setEnv={setEnv} push={push} log={log} onDone={() => setRepair(false)} />;
 
-  const ctx: Ctx = { s, root, proj, exec, tick, busy, apiKey };
+  const ctx: Ctx = { s, root, exec, busy, tick, step, pct, apiKey, analyze };
   return (
     <div className="app">
       <header>
-        <div className="brand"><b>ATROPOS</b><span>Cut the noise. Keep the story.</span></div>
-        <nav>{TABS.map(([k, label]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{label}</button>)}</nav>
-        <div className="proj">{proj ? `Projet : ${proj.name}` : "Aucun projet ouvert"}</div>
+        <b className="logo" onClick={() => setProj(null)}>ATROPOS</b>
+        <span className="tag">Cut the noise. Keep the story.</span>
+        <button className="ghost" title="Paramètres" onClick={() => setPanel("settings")}>⚙</button>
       </header>
       <main>
-        {tab === "accueil" && <Home {...ctx} go={setTab} />}
-        {tab === "projets" && <Projects {...ctx} onOpen={(p) => { setProj(p); setTab("derush"); }} />}
-        {tab === "derush" && <Derush {...ctx} />}
-        {tab === "autocut" && <AutoCut {...ctx} />}
-        {tab === "export" && <Export {...ctx} />}
-        {tab === "parametres" && <SettingsView {...ctx} setS={setS} apiKey={apiKey} setApiKey={setApiKey} onRepair={() => setRepair(true)} />}
+        {proj ? <ProjectView {...ctx} proj={proj} onBack={() => setProj(null)} /> : <Home {...ctx} onOpen={setProj} />}
       </main>
-      <footer>
-        <div className="status">
-          <span>{busy ? `⏳ ${busy}${step ? ` — ${step}` : ""}` : "Prêt"}</span>
-          <button onClick={() => setLog([])}>Effacer</button>
+      {busy && (
+        <div className="statusbar">
+          <span>⏳ {busy}…</span>
+          <button className="ghost" onClick={() => setPanel(panel === "log" ? "" : "log")}>Détails</button>
         </div>
-        {busy && <div className="progress"><div style={{ width: `${pct}%` }} /></div>}
-        <pre>{log.length ? log.join("\n") : "Journal des opérations."}</pre>
-      </footer>
+      )}
+      {panel === "log" && <pre className="logpanel">{log.join("\n") || "Aucun détail pour l'instant."}</pre>}
+      {panel === "settings" && (
+        <Settings_ s={s} setS={setS} root={root} apiKey={apiKey} setApiKey={setApiKey} onClose={() => setPanel("")} onRepair={() => { setPanel(""); setRepair(true); }} />
+      )}
     </div>
   );
 }
 
-/* ---------- Installation guidée (premier lancement) ---------- */
+/* ---------- Première installation ---------- */
 function Setup({ env, setEnv, push, log, onDone }: { env: Env; setEnv: (e: Env) => void; push: (l: string) => void; log: string[]; onDone: () => void }) {
   const [busy, setBusy] = useState("");
-  const rows: [string, boolean][] = [
-    ["Modules ATROPOS", env.scripts], ["Python 3.10 à 3.12", env.python], ["Environnement isolé d'ATROPOS", env.venv],
-    ["Bibliothèques d'analyse (Whisper, OpenCV, Silero…)", env.packages], ["FFmpeg (traitement vidéo)", env.ffmpeg],
-  ];
+  const rows: [string, boolean][] = [["Modules ATROPOS", env.scripts], ["Python", env.python], ["Environnement d'analyse", env.venv], ["Outils d'analyse (transcription, images)", env.packages], ["FFmpeg (vidéo)", env.ffmpeg]];
   const all = rows.every(([, ok]) => ok);
   const installAll = async () => {
     const order: [string, keyof Env, string][] = [["python", "python", "Installation de Python"], ["venv", "venv", "Création de l'environnement"],
-      ["packages", "packages", "Installation des bibliothèques (plusieurs minutes)"], ["ffmpeg", "ffmpeg", "Installation de FFmpeg"]];
+      ["packages", "packages", "Installation des outils d'analyse (plusieurs minutes)"], ["ffmpeg", "ffmpeg", "Installation de FFmpeg"]];
     let e = env;
     for (const [stepName, key, label] of order) {
       if (e[key]) continue;
       setBusy(label); push(`▶ ${label}`);
       try { await setupStep(stepName); } catch (err) { push(`✘ ${String(err)}`); }
       e = await envStatus(); setEnv(e);
-      if (!e[key]) {
-        push(`⚠ « ${label} » n'est pas détecté. Ferme puis rouvre ATROPOS (Windows doit parfois recharger ses chemins), puis relance l'installation.`);
-        break;
-      }
+      if (!e[key]) { push(`⚠ « ${label} » n'est pas détecté. Fermez puis rouvrez ATROPOS, et relancez la préparation.`); break; }
     }
     setBusy("");
   };
   return (
     <div className="center-screen">
       <h1>ATROPOS</h1>
-      <p>Première installation : ATROPOS prépare tout seul son environnement d'analyse. Une connexion Internet est nécessaire, et Windows peut demander une autorisation.</p>
-      <ul className="checks">{rows.map(([label, ok]) => <li key={label} className={ok ? "ok" : "ko"}>{ok ? "✔" : "○"} {label}</li>)}</ul>
-      <div className="row">
-        <button disabled={!!busy || all} onClick={installAll}>{busy ? `⏳ ${busy}…` : "Installer automatiquement ce qui manque"}</button>
-        <button disabled={!!busy} onClick={() => envStatus().then(setEnv)}>Revérifier</button>
-        {all && <button onClick={onDone}>Continuer</button>}
-      </div>
-      <pre className="setup-log">{log.slice(-60).join("\n")}</pre>
+      <h2>Préparation (une seule fois)</h2>
+      <p>ATROPOS installe tout seul ce dont il a besoin. Il faut une connexion Internet, et Windows peut demander une autorisation.</p>
+      <ul className="checks">{rows.map(([label, ok]) => <li key={label} className={ok ? "ok" : ""}>{ok ? "✔" : "○"} {label}</li>)}</ul>
+      {all ? <button className="primary" onClick={onDone}>Commencer</button>
+        : <button className="primary" disabled={!!busy} onClick={installAll}>{busy ? `⏳ ${busy}…` : "Préparer ATROPOS"}</button>}
+      {!all && !busy && <button className="ghost" onClick={() => envStatus().then(setEnv)}>Vérifier à nouveau</button>}
+      <details><summary>Détails techniques</summary><pre className="setup-log">{log.slice(-60).join("\n")}</pre></details>
     </div>
   );
 }
 
 /* ---------- Accueil ---------- */
-function Home({ s, proj, exec, busy, go }: Ctx & { go: (t: Tab) => void }) {
-  const analyze = async () => {
-    if (!proj) return;
-    await exec("Derush audio", ["atropos_derush.py", "analyze", proj.dir, "--model", whisper(s), "--lang", s.lang]);
-    await exec("Analyse vidéo", ["atropos_video.py", "analyze", proj.dir]);
-    await exec("Sélection des passages", ["atropos_select.py", "analyze", proj.dir]);
-  };
-  return (
-    <section className="card">
-      <h2>Du rush brut à une première timeline</h2>
-      <p>L'intelligence artificielle propose, vous décidez. Les rushs originaux ne sont jamais modifiés.</p>
-      <ol>
-        <li>Dans Projets : donnez un nom, choisissez vos rushs, lancez « Importer et tout analyser ».</li>
-        <li>Dans Derush : relisez la transcription et validez les suggestions.</li>
-        <li>Dans Auto Cut : générez le montage, prévisualisez-le, ajustez.</li>
-        <li>Dans Export : récupérez la timeline pour DaVinci Resolve.</li>
-      </ol>
-      <div className="row">
-        <button onClick={() => go("projets")}>Projets</button>
-        <button disabled={!proj || !!busy} onClick={analyze}>Relancer l'analyse du projet ouvert</button>
-      </div>
-    </section>
-  );
-}
-
-/* ---------- Projets ---------- */
-function Projects({ s, root, exec, tick, busy, onOpen }: Ctx & { onOpen: (p: Project) => void }) {
+function Home({ s, root, busy, tick, analyze, onOpen }: Ctx & { onOpen: (p: Project) => void }) {
   const [list, setList] = useState<Project[]>([]);
-  const [name, setName] = useState("");
-  const [preset, setPreset] = useState(s.preset);
-  const [err, setErr] = useState("");
-  useEffect(() => {
-    api<Project[]>(["projects", root]).then(setList).catch((e) => setErr(String(e)));
-  }, [root, tick]);
-  const start = async (full: boolean) => {
-    if (!name.trim()) return;
-    const files = await open({ multiple: true, filters: [{ name: "Médias", extensions: MEDIA_EXT }] });
-    if (!files) return;
-    const dir = `${root}${sep}${name.trim()}`;
+  useEffect(() => { api<Project[]>(["projects", root]).then(setList).catch(() => setList([])); }, [root, tick]);
+  const create = async () => {
+    const files = await open({ multiple: true, filters: [{ name: "Vidéos et audios", extensions: MEDIA_EXT }] });
+    if (!files || !(files as string[]).length) return;
     const picked = files as string[];
-    if (full) {
-      const model = s.model ? ["--model", s.model] : [];
-      await exec("Import et analyse complète", ["atropos_all.py", ...picked, "--out", dir, "--preset", preset, "--lang", s.lang, ...model]);
-    } else {
-      await exec("Import des rushs", ["atropos_engine.py", ...picked, "--out", dir]);
-    }
-    setName("");
+    const stem = baseName(picked[0]).replace(/\.[^.]+$/, "");
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
+    const dir = `${root}${sep}${stem}_${stamp}`;
+    onOpen({ name: stem, dir, media: picked.length, duration: 0, analysed: 0, versions: 0 });
+    await analyze(picked, dir);
   };
+  const status = (p: Project) => (p.versions > 0 ? "Montage prêt" : p.analysed > 0 ? "Analyse terminée" : "À terminer");
   return (
-    <section className="card">
-      <h2>Projets</h2>
-      <p className="dim">Dossier des projets : {root}</p>
-      <div className="row">
-        <input placeholder="Nom du nouveau projet" value={name} onChange={(e) => setName(e.target.value)} />
-        <select value={preset} onChange={(e) => setPreset(e.target.value as Settings["preset"])}>
-          <option value="normal">Réglages prudents</option>
-          <option value="max">Maximum (plus lent, plus agressif)</option>
-        </select>
+    <div className="home">
+      <div className="hero">
+        <h1>Du rush brut à un premier montage</h1>
+        <p>Choisissez vos vidéos : ATROPOS les écoute, les regarde, retire les longueurs et vous propose un montage à vérifier. Vos fichiers d'origine ne sont jamais modifiés.</p>
+        <button className="primary big" disabled={!!busy} onClick={create}>＋ Nouveau montage</button>
+        <p className="dim">Choisissez une ou plusieurs vidéos (MP4, MOV, MKV…) ou fichiers audio.</p>
       </div>
-      <div className="row">
-        <button disabled={!name.trim() || !!busy} onClick={() => start(true)}>Importer et tout analyser</button>
-        <button disabled={!name.trim() || !!busy} onClick={() => start(false)}>Importer seulement</button>
-      </div>
-      {err && <p className="warn">{err}</p>}
+      {s.lang !== "fr" && <p className="dim">Langue des vidéos : {s.lang}</p>}
+      {list.length > 0 && <h3>Mes montages</h3>}
       <div className="grid">
         {list.map((p) => (
           <div key={p.dir} className="tile" onClick={() => onOpen(p)}>
             <b>{p.name}</b>
-            <span>{p.media} média(s) · {tc(p.duration)} de rushs</span>
-            <span>Analyse : {p.analysed}/{p.media} · {p.versions} version(s) de montage</span>
+            <span>{p.media} fichier(s) · {tc(p.duration)}</span>
+            <span className={`chip ${p.versions > 0 ? "ok" : ""}`}>{status(p)}</span>
           </div>
         ))}
-        {!list.length && <p>Aucun projet pour l'instant.</p>}
       </div>
-    </section>
+    </div>
   );
 }
 
-/* ---------- Derush ---------- */
-function Derush({ s, proj, exec, tick, busy, apiKey }: Ctx) {
+/* ---------- Projet : progression, puis résultat ---------- */
+function ProjectView(c: Ctx & { proj: Project; onBack: () => void }) {
+  const { proj, busy, step, pct, tick, s, exec, analyze, apiKey, onBack } = c;
+  const dir = proj.dir;
+  const [vers, setVers] = useState<Versions | null>(null);
+  const [det, setDet] = useState<VersionDetail | null>(null);
   const [media, setMedia] = useState<Media[]>([]);
-  const [mid, setMid] = useState<number | null>(null);
-  const [data, setData] = useState<DerushData | null>(null);
-  const [panel, setPanel] = useState<"issues" | "passages">("issues");
-  const [q, setQ] = useState("");
+  const [files, setFiles] = useState<FileRow[]>([]);
+  const [review, setReview] = useState<ReviewData | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [style, setStyle] = useState<StyleKey>("equilibre");
+  const [dirty, setDirty] = useState(false);
+  const [mode, setMode] = useState<"montage" | "original">("montage");
+  const [origId, setOrigId] = useState<number | null>(null);
+  const [exported, setExported] = useState("");
   const vref = useRef<HTMLVideoElement>(null);
-  const cur = media.find((m) => m.id === mid) ?? null;
+  const seekTo = useRef<number | null>(null);
+  const cur = vers?.current ?? null;
 
-  const reload = useCallback(() => {
-    if (!proj) return;
-    api<Media[]>(["project", proj.dir]).then((m) => { setMedia(m); setMid((c) => c ?? m[0]?.id ?? null); });
-    if (mid !== null) api<DerushData>(["derush", proj.dir, String(mid)]).then(setData);
-  }, [proj, mid]);
-  useEffect(reload, [reload, tick]);
+  useEffect(() => {
+    if (busy === PIPE) return;
+    let dead = false;
+    Promise.all([api<Versions>(["versions", dir]), api<Media[]>(["project", dir]), api<FileRow[]>(["files", dir]), api<ReviewData>(["review", dir])])
+      .then(([v, m, f, r]) => { if (!dead) { setVers(v); setMedia(m); setFiles(f); setReview(r); setLoaded(true); } })
+      .catch(() => { if (!dead) setLoaded(true); });
+    return () => { dead = true; };
+  }, [dir, tick, busy]);
+  useEffect(() => {
+    if (cur === null) { setDet(null); return; }
+    api<VersionDetail>(["version", dir, String(cur)]).then((d) => {
+      setDet(d);
+      if (d.label.startsWith("style ")) setStyle((d.label.slice(6) as StyleKey) in STYLES ? (d.label.slice(6) as StyleKey) : "equilibre");
+    }).catch(() => setDet(null));
+  }, [dir, cur, tick]);
 
-  const seek = (t: number) => { if (vref.current) { vref.current.currentTime = t; void vref.current.play(); } };
-  const decide = async (kind: "issue" | "passage", id: number, d: string) => {
-    if (!proj) return;
-    await api(["decide", proj.dir, kind, String(id), d]);
-    reload();
+  if (busy === PIPE) return <Progress step={step} pct={pct} />;
+  if (!loaded) return <div className="center-screen"><p>Chargement…</p></div>;
+
+  const model = s.model ? ["--model", s.model] : [];
+  if (cur === null) {
+    return (
+      <div className="center-screen">
+        <button className="ghost back" onClick={onBack}>← Mes montages</button>
+        <h2>{proj.name}</h2>
+        {media.length ? (
+          <>
+            <p>L'analyse n'est pas terminée.</p>
+            <button className="primary" disabled={!!busy} onClick={() => analyze(media.map((m) => m.path), dir)}>Reprendre l'analyse</button>
+            <span className="dim">{model.length ? "" : "Les parties déjà analysées ne sont pas refaites."}</span>
+          </>
+        ) : <p>L'import n'a pas abouti. Retournez à l'accueil et choisissez à nouveau vos vidéos.</p>}
+      </div>
+    );
+  }
+
+  const prev = files.find((f) => f.name === `preview_v${cur}.mp4`);
+  const orig = media.find((m) => m.id === origId) ?? media[0];
+  const src = mode === "montage" ? (prev ? convertFileSrc(prev.path) : "") : orig ? convertFileSrc(orig.path) : "";
+  const st = det?.stats;
+
+  const goTo = (it: ReviewItem) => {
+    seekTo.current = Math.max(0, it.start - 1);
+    if (mode === "original" && orig?.id === it.media_id && vref.current) { vref.current.currentTime = seekTo.current; seekTo.current = null; void vref.current.play(); return; }
+    setOrigId(it.media_id); setMode("original");
+  };
+  const decide = async (it: ReviewItem, d: "cut" | "keep") => {
+    await api(["decide", dir, "issue", String(it.id), d]);
+    setReview((r) => (r ? { ...r, items: r.items.filter((x) => x.id !== it.id) } : r));
+    setDirty(true);
+  };
+  const update = async () => {
+    if (await exec("Mise à jour du montage", ["atropos_autocut.py", "generate", dir, ...STYLES[style].args, "--label", `style ${style}`]))
+      await exec("Préparation de l'aperçu", ["atropos_autocut.py", "preview", dir]);
+    setDirty(false); setMode("montage");
+  };
+  const makePreview = () => exec("Préparation de l'aperçu", ["atropos_autocut.py", "preview", dir]);
+  const undo = async () => { await exec("Retour en arrière", ["atropos_autocut.py", "undo", dir]); setDirty(false); };
+  const doExport = async () => {
+    if (!(await exec("Export pour DaVinci Resolve", ["atropos_export.py", "export", dir, "--fades"]))) return;
+    const f = await api<FileRow[]>(["files", dir]);
+    const hit = f.find((x) => x.name === `resolve_v${cur}.fcpxml`) ?? f.find((x) => x.name.startsWith("resolve_v") && x.name.endsWith(".fcpxml"));
+    setExported(hit?.path ?? "");
   };
   const cloud = async () => {
-    if (!proj) return;
-    if (!apiKey) { await message("Saisissez d'abord votre clé API Anthropic dans l'onglet Paramètres.", { title: "Clé API manquante", kind: "info" }); return; }
-    const ok = await ask("Seul le TEXTE des transcriptions sera envoyé à l'API Anthropic. Aucun fichier vidéo ou audio ne quitte l'ordinateur. Continuer ?",
+    if (!apiKey) { await message("Ajoutez d'abord votre clé API dans les paramètres (⚙).", { title: "Clé API manquante", kind: "info" }); return; }
+    const ok = await ask("Seul le TEXTE des transcriptions sera envoyé à l'API Anthropic. Aucune vidéo ni aucun son ne quitte votre ordinateur. Continuer ?",
       { title: "Envoi vers le cloud", kind: "warning", okLabel: "Envoyer", cancelLabel: "Annuler" });
     if (!ok) return;
-    await exec("Autorisation du cloud", ["atropos_select.py", "consent", proj.dir, "on"]);
-    await exec("Analyse sémantique (cloud)", ["atropos_select.py", "analyze", proj.dir, "--cloud", "--yes"], { ANTHROPIC_API_KEY: apiKey });
+    await exec("Autorisation du cloud", ["atropos_select.py", "consent", dir, "on"]);
+    if (await exec("Analyse du contenu (cloud)", ["atropos_select.py", "analyze", dir, "--cloud", "--yes"], { ANTHROPIC_API_KEY: apiKey })) setDirty(true);
   };
-  if (!proj) return <section className="card"><p>Ouvrez d'abord un projet (onglet Projets).</p></section>;
-  const hits = (a: number, b: number) => data?.issues.filter((i) => i.start < b && i.end > a) ?? [];
-  const ql = q.trim().toLowerCase();
 
+  const items = review?.items ?? [];
   return (
-    <div className="derush">
-      <aside>
-        <h3>Médias</h3>
-        {media.map((m) => (
-          <div key={m.id} className={`item ${m.id === mid ? "on" : ""}`} onClick={() => setMid(m.id)}>
-            <b>{m.name}</b>
-            <span>{tc(m.duration)} · {m.width ? `${m.width}×${m.height}` : "audio"} · {m.fps.toFixed(2)} i/s</span>
-            <span>{m.words ? `${m.issues} défauts (${m.pending} à traiter)` : "non analysé"}</span>
+    <div className="project">
+      <div className="topline">
+        <button className="ghost" onClick={onBack}>← Mes montages</button>
+        <h2>{proj.name}</h2>
+      </div>
+      <div className="cols">
+        <section className="left">
+          <div className="seg">
+            <button className={mode === "montage" ? "on" : ""} onClick={() => setMode("montage")}>Montage proposé</button>
+            <button className={mode === "original" ? "on" : ""} onClick={() => setMode("original")}>Vidéo d'origine</button>
           </div>
-        ))}
-        <button disabled={!!busy} onClick={() => exec("Derush audio", ["atropos_derush.py", "analyze", proj.dir, "--model", whisper(s), "--lang", s.lang])}>Analyser l'audio</button>
-        <button disabled={!!busy} onClick={() => exec("Analyse vidéo", ["atropos_video.py", "analyze", proj.dir])}>Analyser la vidéo</button>
-        <button disabled={!!busy} onClick={() => exec("Sélection des passages", ["atropos_select.py", "analyze", proj.dir])}>Sélectionner les passages</button>
-        <button disabled={!!busy} onClick={cloud}>Analyse sémantique (cloud)</button>
-        {!apiKey && <span className="dim">Cloud : saisissez votre clé API dans Paramètres.</span>}
-      </aside>
-      <section className="center">
-        {cur?.width ? <video ref={vref} src={convertFileSrc(cur.path)} controls /> : <p>Pas d'image pour ce média.</p>}
-        <input placeholder="Rechercher un mot dans la transcription" value={q} onChange={(e) => setQ(e.target.value)} />
-        <div className="transcript">
-          {data?.sentences.map((t, i) => {
-            const h = hits(t.start, t.end);
-            const match = ql && t.text.toLowerCase().includes(ql);
-            return (
-              <div key={i} className={`sent ${h.length ? "flag" : ""} ${match ? "match" : ""}`} onClick={() => seek(t.start)}>
-                <code>{tc(t.start)}</code> {t.text}
-                {h.map((x) => <em key={x.id} className={x.decision}>{x.type.replaceAll("_", " ")}</em>)}
+          {src ? <video ref={vref} key={src} src={src} controls onLoadedMetadata={() => { if (seekTo.current !== null && vref.current) { vref.current.currentTime = seekTo.current; seekTo.current = null; void vref.current.play(); } }} />
+            : <div className="noprev"><p>L'aperçu du montage n'est pas encore prêt.</p><button className="primary" disabled={!!busy} onClick={makePreview}>Préparer l'aperçu</button></div>}
+          {st?.original !== undefined && (
+            <p className="summary"><b>{tc(st.original)}</b> d'origine → <b>{tc(st.kept)}</b> après montage <span className="chip ok">−{st.removed_pct} %</span></p>
+          )}
+          <h3>Style du montage</h3>
+          <div className="styles">
+            {(Object.keys(STYLES) as StyleKey[]).map((k) => (
+              <button key={k} className={style === k ? "on" : ""} onClick={() => { setStyle(k); setDirty(true); }}>
+                <b>{STYLES[k].label}</b><span>{STYLES[k].hint}</span>
+              </button>
+            ))}
+          </div>
+          {dirty && <button className="primary" disabled={!!busy} onClick={update}>Mettre à jour le montage</button>}
+        </section>
+        <section className="right">
+          <h3>À vérifier {items.length > 0 && <span className="chip">{review?.total}</span>}</h3>
+          {items.length === 0 && <p className="dim">Rien à vérifier : ATROPOS a pu trancher seul. Regardez le montage, puis exportez.</p>}
+          <div className="reviews">
+            {items.map((it) => (
+              <div key={it.id} className="rev">
+                <div onClick={() => goTo(it)} className="revbody">
+                  <b>{it.label}</b>
+                  <span>{it.media} · {tc(it.start)}</span>
+                  {it.text && !it.text.startsWith("[") && <em>« {it.text.slice(0, 80)} »</em>}
+                </div>
+                <div className="row">
+                  <button onClick={() => decide(it, "keep")}>Garder</button>
+                  <button onClick={() => decide(it, "cut")}>Couper</button>
+                </div>
               </div>
-            );
-          })}
-          {data && !data.sentences.length && <p>Aucune transcription : lancez « Analyser l'audio ».</p>}
-        </div>
-      </section>
-      <aside className="right">
-        <div className="tabs">
-          <button className={panel === "issues" ? "on" : ""} onClick={() => setPanel("issues")}>Défauts</button>
-          <button className={panel === "passages" ? "on" : ""} onClick={() => setPanel("passages")}>Passages</button>
-        </div>
-        {panel === "issues" && data?.issues.map((i) => (
-          <div key={i.id} className={`item ${i.decision}`}>
-            <b onClick={() => seek(i.start)}>{tc(i.start)} · {i.type.replaceAll("_", " ")}</b>
-            <span>{i.text.slice(0, 60)} (confiance {i.confidence.toFixed(2)}, suggestion : {i.suggestion})</span>
-            <span>{i.reason}</span>
-            <div className="row"><button onClick={() => decide("issue", i.id, "cut")}>Couper</button><button onClick={() => decide("issue", i.id, "keep")}>Garder</button><button onClick={() => decide("issue", i.id, "pending")}>↺</button></div>
+            ))}
           </div>
-        ))}
-        {panel === "passages" && data?.passages.map((p) => (
-          <div key={p.id} className={`item ${p.decision}`}>
-            <b onClick={() => seek(p.start)}>{tc(p.start)}→{tc(p.end)} · {p.category} · {p.suggestion}</b>
-            <span>Indice {p.score.toFixed(2)} (confiance {p.confidence.toFixed(2)})</span>
-            <span>{p.explanation}</span>
-            <div className="row"><button onClick={() => decide("passage", p.id, "keep")}>Conserver</button><button onClick={() => decide("passage", p.id, "discard")}>Écarter</button><button onClick={() => decide("passage", p.id, "pending")}>↺</button></div>
-          </div>
-        ))}
-      </aside>
+          <h3>Exporter</h3>
+          <button className="primary big" disabled={!!busy || dirty} onClick={doExport}>Exporter pour DaVinci Resolve</button>
+          {dirty && <p className="dim">Mettez d'abord le montage à jour pour exporter vos derniers changements.</p>}
+          {exported && (
+            <div className="done">
+              <b>✔ Fichier prêt</b>
+              <ol><li>Ouvrez DaVinci Resolve.</li><li>Menu <i>Fichier → Importer → Timeline</i>.</li><li>Choisissez le fichier exporté.</li></ol>
+              <button onClick={() => reveal(exported)}>Afficher le fichier</button>
+            </div>
+          )}
+          <details>
+            <summary>Options avancées</summary>
+            <div className="row">
+              <button disabled={!!busy} onClick={undo}>Annuler le dernier changement</button>
+              <button disabled={!!busy} onClick={cloud}>Analyser le contenu avec le cloud</button>
+            </div>
+            {det && det.warnings.length > 0 && <ul className="warns">{det.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
+          </details>
+        </section>
+      </div>
     </div>
   );
 }
 
-/* ---------- Auto Cut ---------- */
-function AutoCut({ proj, exec, tick, busy }: Ctx) {
-  const [p, setP] = useState({ mode: "hybrid", intensity: 0.5, level: 1, minSil: 0.8, hes: 0.8, breath: 0.35, margin: 0.15 });
-  const [vers, setVers] = useState<Versions | null>(null);
-  const [sel, setSel] = useState<number | null>(null);
-  const [det, setDet] = useState<VersionDetail | null>(null);
-  const [src, setSrc] = useState("");
-  const [ed, setEd] = useState({ media: "1", start: "0", end: "1" });
-
-  useEffect(() => {
-    if (!proj) return;
-    api<Versions>(["versions", proj.dir]).then((v) => { setVers(v); setSel((c) => v.current ?? c); });
-  }, [proj, tick]);
-  useEffect(() => {
-    if (!proj || sel === null) { setDet(null); return; }
-    api<VersionDetail>(["version", proj.dir, String(sel)]).then(setDet).catch(() => setDet(null));
-  }, [proj, sel, tick]);
-  if (!proj) return <section className="card"><p>Ouvrez d'abord un projet (onglet Projets).</p></section>;
-
-  const num = (k: keyof typeof p) => (e: React.ChangeEvent<HTMLInputElement>) => setP({ ...p, [k]: Number(e.target.value) });
-  const generate = () => exec("Génération Auto Cut", ["atropos_autocut.py", "generate", proj.dir, "--mode", p.mode, "--intensity", String(p.intensity),
-    "--select-level", String(p.level), "--min-silence", String(p.minSil), "--hesitation-tolerance", String(p.hes), "--breath", String(p.breath), "--margin", String(p.margin)]);
-  const preview = async () => {
-    if (sel === null || !(await exec("Prévisualisation", ["atropos_autocut.py", "preview", proj.dir, "--version", String(sel)]))) return;
-    const f = await api<FileRow[]>(["files", proj.dir]);
-    const hit = f.find((x) => x.name === `preview_v${sel}.mp4`);
-    if (hit) setSrc(convertFileSrc(hit.path));
-  };
-  const edit = (kind: "cut" | "keep") => exec(kind === "cut" ? "Suppression d'un passage" : "Restauration d'un passage", ["atropos_autocut.py", kind, proj.dir, ed.media, ed.start, ed.end]);
-  const move = (i: number, to: number) => exec("Réorganisation", ["atropos_autocut.py", "move", proj.dir, String(i), String(to)]);
-
+function Progress({ step, pct }: { step: number; pct: number }) {
+  const overall = Math.min(100, Math.round((((Math.max(step, 1) - 1) + pct / 100) / PHASES.length) * 100));
   return (
-    <div className="autocut">
-      <section className="card">
-        <h2>Paramètres de génération</h2>
-        <label>Mode <select value={p.mode} onChange={(e) => setP({ ...p, mode: e.target.value })}><option value="hybrid">Hybrid (nettoyage + sélection)</option><option value="clean">Clean</option><option value="selects">Selects</option></select></label>
-        <label>Intensité du nettoyage ({p.intensity}) <input type="range" min="0" max="1" step="0.1" value={p.intensity} onChange={num("intensity")} /></label>
-        <label>Niveau de sélection ({p.level}) <input type="range" min="0" max="3" step="1" value={p.level} onChange={num("level")} /></label>
-        <label>Silence minimal examiné (s) <input type="number" step="0.1" value={p.minSil} onChange={num("minSil")} /></label>
-        <label>Tolérance aux hésitations (s) <input type="number" step="0.1" value={p.hes} onChange={num("hes")} /></label>
-        <label>Respiration conservée (s) <input type="number" step="0.05" value={p.breath} onChange={num("breath")} /></label>
-        <label>Marge de coupe (s) <input type="number" step="0.05" value={p.margin} onChange={num("margin")} /></label>
-        <div className="row"><button disabled={!!busy} onClick={generate}>Générer une nouvelle version</button></div>
-      </section>
-      <section className="card">
-        <h2>Versions</h2>
-        <div className="row">
-          <button disabled={!!busy} onClick={() => exec("Annuler", ["atropos_autocut.py", "undo", proj.dir])}>Annuler</button>
-          <button disabled={!!busy} onClick={() => exec("Rétablir", ["atropos_autocut.py", "redo", proj.dir])}>Rétablir</button>
-          <button disabled={!!busy || sel === null} onClick={() => exec("Restauration de version", ["atropos_autocut.py", "restore", proj.dir, String(sel)])}>Restaurer la sélection</button>
-        </div>
-        {vers?.versions.map((v) => (
-          <div key={v.id} className={`item ${v.id === sel ? "on" : ""}`} onClick={() => setSel(v.id)}>
-            <b>v{v.id}{v.id === vers.current ? " (courante)" : ""} · {v.label}</b>
-            <span>{v.stats.kept ?? "?"}s conservées{v.stats.removed_pct !== undefined ? ` (−${v.stats.removed_pct} %)` : ""} · {v.stats.segments ?? "?"} segments</span>
-          </div>
-        ))}
-        {!vers?.versions.length && <p>Aucune version : générez un montage.</p>}
-      </section>
-      <section className="card wide">
-        <h2>Timeline {det ? `v${det.id}` : ""}</h2>
-        <div className="row"><button disabled={!!busy || sel === null} onClick={preview}>Prévisualiser</button></div>
-        {src && <video src={src} controls />}
-        <div className="bar">{det?.segments.map((g, i) => <i key={i} className={g.video ? "" : "gap"} style={{ flexGrow: g.end - g.start }} title={`${g.name} ${tc(g.start)}→${tc(g.end)}`} />)}</div>
-        {det?.warnings.map((w, i) => <p key={i} className="warn">⚠ {w}</p>)}
-        <table><tbody>{det?.segments.map((g, i) => (
-          <tr key={i}>
-            <td>{i}</td><td>{g.name}</td><td>{tc(g.start)}→{tc(g.end)}</td><td>{g.video ? "A/V" : "A seul"}</td>
-            <td><button disabled={!!busy || i === 0} onClick={() => move(i, i - 1)}>↑</button> <button disabled={!!busy || i === det.segments.length - 1} onClick={() => move(i, i + 1)}>↓</button></td>
-          </tr>
-        ))}</tbody></table>
-        <h3>Modifier à la main (en secondes, média source)</h3>
-        <div className="row">
-          <input value={ed.media} onChange={(e) => setEd({ ...ed, media: e.target.value })} placeholder="id média" />
-          <input value={ed.start} onChange={(e) => setEd({ ...ed, start: e.target.value })} placeholder="début" />
-          <input value={ed.end} onChange={(e) => setEd({ ...ed, end: e.target.value })} placeholder="fin" />
-          <button disabled={!!busy} onClick={() => edit("cut")}>Supprimer ce passage</button>
-          <button disabled={!!busy} onClick={() => edit("keep")}>Restaurer ce passage</button>
-        </div>
-      </section>
+    <div className="center-screen">
+      <h2>ATROPOS prépare votre montage</h2>
+      <p>Cela prend quelques minutes. Vous pouvez laisser la fenêtre ouverte.</p>
+      <div className="bigbar"><div style={{ width: `${overall}%` }} /></div>
+      <b>{overall} %</b>
+      <ol className="phases">
+        {PHASES.map((p, i) => <li key={p} className={i + 1 < step ? "done" : i + 1 === step ? "now" : ""}>{i + 1 < step ? "✔" : i + 1 === step ? "⏳" : "○"} {p}</li>)}
+      </ol>
     </div>
-  );
-}
-
-/* ---------- Export ---------- */
-function Export({ proj, exec, tick, busy }: Ctx) {
-  const [fades, setFades] = useState(true);
-  const [files, setFiles] = useState<FileRow[]>([]);
-  useEffect(() => { if (proj) api<FileRow[]>(["files", proj.dir]).then(setFiles); }, [proj, tick]);
-  if (!proj) return <section className="card"><p>Ouvrez d'abord un projet (onglet Projets).</p></section>;
-  return (
-    <section className="card">
-      <h2>Export vers DaVinci Resolve</h2>
-      <p>La timeline exportée est indépendante : aucun projet Resolve n'est modifié, aucun rush n'est touché.</p>
-      <label><input type="checkbox" checked={fades} onChange={(e) => setFades(e.target.checked)} /> Inclure les fondus audio (FCPXML)</label>
-      <div className="row"><button disabled={!!busy} onClick={() => exec("Export Resolve", ["atropos_export.py", "export", proj.dir, ...(fades ? ["--fades"] : [])])}>Exporter la version courante</button></div>
-      <h3>Fichiers générés</h3>
-      <ul>{files.map((f) => <li key={f.path}><b>{f.name}</b> <code>{f.path}</code></li>)}</ul>
-      <p>Dans Resolve : File → Import → Timeline, puis sélectionnez le .fcpxml (ou le .edl). Les limites connues sont dans resolve_vN_compat.md.</p>
-    </section>
   );
 }
 
 /* ---------- Paramètres ---------- */
-function SettingsView({ s, setS, root, proj, exec, apiKey, setApiKey, onRepair }: Ctx & { setS: (s: Settings) => void; setApiKey: (k: string) => void; onRepair: () => void }) {
+function Settings_({ s, setS, root, apiKey, setApiKey, onClose, onRepair }: { s: Settings; setS: (s: Settings) => void; root: string; apiKey: string; setApiKey: (k: string) => void; onClose: () => void; onRepair: () => void }) {
   const pick = async () => { const d = await open({ directory: true }); if (typeof d === "string") setS({ ...s, root: d }); };
   return (
-    <section className="card">
-      <h2>Paramètres</h2>
-      <label>Dossier des projets<input value={root} onChange={(e) => setS({ ...s, root: e.target.value })} /></label>
-      <div className="row"><button onClick={pick}>Parcourir…</button><button onClick={() => setS({ ...s, root: "" })}>Dossier par défaut</button></div>
-      <label>Modèle Whisper (vide = selon le preset ; small, medium, large-v3)<input value={s.model} onChange={(e) => setS({ ...s, model: e.target.value })} /></label>
-      <label>Langue des rushs (fr, en…)<input value={s.lang} onChange={(e) => setS({ ...s, lang: e.target.value })} /></label>
-      <h3>Fonctions cloud (analyse sémantique)</h3>
-      <p>Désactivées par défaut. Seul le texte des transcriptions peut être envoyé, jamais un média, après une confirmation à chaque envoi.</p>
-      <label>Clé API Anthropic (gardée en mémoire jusqu'à la fermeture, jamais enregistrée)<input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} /></label>
-      <div className="row">
-        <button disabled={!proj} onClick={() => proj && exec("Désactiver le cloud", ["atropos_select.py", "consent", proj.dir, "off"])}>Désactiver le cloud pour ce projet</button>
+    <div className="modal" onClick={onClose}>
+      <div className="dialog" onClick={(e) => e.stopPropagation()}>
+        <h2>Paramètres</h2>
+        <label>Langue parlée dans les vidéos<select value={s.lang} onChange={(e) => setS({ ...s, lang: e.target.value })}><option value="fr">Français</option><option value="en">Anglais</option><option value="es">Espagnol</option><option value="de">Allemand</option></select></label>
+        <label>Précision de la transcription
+          <select value={s.model} onChange={(e) => setS({ ...s, model: e.target.value })}>
+            <option value="">Standard (recommandé)</option><option value="medium">Élevée (plus lent)</option><option value="large-v3">Maximale (très lent, gros téléchargement)</option>
+          </select>
+        </label>
+        <label>Dossier des montages<input value={root} onChange={(e) => setS({ ...s, root: e.target.value })} /></label>
+        <div className="row"><button onClick={pick}>Parcourir…</button><button onClick={() => setS({ ...s, root: "" })}>Dossier par défaut</button></div>
+        <label>Clé API Anthropic (facultatif, analyse du contenu ; gardée en mémoire jusqu'à la fermeture)<input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} /></label>
+        <div className="row"><button onClick={onRepair}>Vérifier l'installation</button><button className="primary" onClick={onClose}>Fermer</button></div>
       </div>
-      <h3>Maintenance</h3>
-      <div className="row"><button onClick={onRepair}>Vérifier / réparer l'installation</button></div>
-    </section>
+    </div>
   );
 }

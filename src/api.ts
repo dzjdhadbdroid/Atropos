@@ -1,13 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
-export type Preset = "normal" | "max";
-export type Settings = { root: string; model: string; lang: string; preset: Preset };
+export type Settings = { root: string; model: string; lang: string };
 export type Paths = { scripts: string; data: string; root: string };
 export type Env = { scripts: boolean; python: boolean; venv: boolean; packages: boolean; ffmpeg: boolean };
 
 const KEY = "atropos.settings.v2";
-export const defaultSettings: Settings = { root: "", model: "", lang: "fr", preset: "normal" };
+export const defaultSettings: Settings = { root: "", model: "", lang: "fr" };
 
 export function loadSettings(): Settings {
   try {
@@ -20,6 +19,7 @@ export const saveSettings = (s: Settings) => localStorage.setItem(KEY, JSON.stri
 
 export const getPaths = () => invoke<Paths>("paths");
 export const envStatus = () => invoke<Env>("env_status");
+export const reveal = (path: string) => invoke<void>("reveal", { path });
 export const setupStep = (step: string) => invoke<void>("setup_step", { step });
 
 /** Lecture rapide via le pont JSON (atropos_api.py). */
@@ -41,3 +41,5 @@ export type Versions = { current: number | null; versions: VersionRow[] };
 export type Segment = { media: number; name: string; start: number; end: number; video: boolean };
 export type VersionDetail = { id: number; label: string; params: Record<string, unknown>; stats: Record<string, number>; warnings: string[]; segments: Segment[] };
 export type FileRow = { name: string; path: string };
+export type ReviewItem = { id: number; media_id: number; media: string; path: string; type: string; label: string; start: number; end: number; text: string; reason: string; confidence: number };
+export type ReviewData = { items: ReviewItem[]; total: number };

@@ -86,12 +86,32 @@ def version(d, vid):
     out(dict(id=r["id"], label=r["label"], params=json.loads(r["params"]), stats=json.loads(r["stats"]), warnings=json.loads(r["warnings"]),
              segments=[dict(media=s[0], name=names.get(s[0], "?"), start=s[1], end=s[2], video=s[3]) for s in json.loads(r["segments"])]))
 
+FRIENDLY = {
+    "mot_de_remplissage": "Hésitation (« euh »)", "bégaiement": "Mot répété", "répétition": "Expression répétée",
+    "faux_départ": "Phrase recommencée", "phrase_abandonnée": "Phrase abandonnée", "hésitation_longue": "Longue pause en milieu de phrase",
+    "silence_excessif": "Long silence", "prise_répétée": "Même phrase dite plusieurs fois", "plan_similaire": "Plan très proche d'un autre",
+    "plan_flou": "Image floue", "écran_noir": "Écran noir", "image_figée": "Image figée", "surexposé": "Image trop claire",
+    "sous-exposé": "Image trop sombre", "mouvement_excessif": "Caméra qui bouge beaucoup",
+    "début_de_prise_inutilisable": "Début de prise inutilisable", "fin_de_prise_inutilisable": "Fin de prise inutilisable",
+}
+
+def review(d):
+    """Points que le montage automatique n'a pas tranchés : à relire par l'utilisateur (ordre chronologique)."""
+    db = db_of(d)
+    media = {m["id"]: (json.loads(m["info"])["name"], m["path"]) for m in rows(db, "SELECT id,path,info FROM media")}
+    items = []
+    for r in rows(db, "SELECT id,media_id,type,start,end,text,confidence,reason FROM issues "
+                      "WHERE decision='pending' AND suggestion='check' ORDER BY media_id,start"):
+        if r["type"] in FRIENDLY and r["media_id"] in media:
+            items.append(dict(r, label=FRIENDLY[r["type"]], media=media[r["media_id"]][0], path=media[r["media_id"]][1]))
+    out(dict(items=items[:100], total=len(items)))
+
 def files(d):
     p = Path(d)
     pats = ["resolve_v*", "autocut_v*", "preview_v*.mp4", "TESTS_RESOLVE.md"]
     out([dict(name=f.name, path=str(f.resolve())) for pat in pats for f in sorted(p.glob(pat)) if f.suffix != ".filter"])
 
-COMMANDS = dict(projects=projects, project=project, derush=derush, decide=decide, versions=versions, version=version, files=files)
+COMMANDS = dict(review=review, projects=projects, project=project, derush=derush, decide=decide, versions=versions, version=version, files=files)
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS:

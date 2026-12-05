@@ -188,6 +188,9 @@ def cmd_analyze(a):
         scenes, med = build_scenes(path, samples, m["duration"])
         found = detect_defects(samples, dt, m["duration"]) + cutaway_candidates(scenes, samples, med)
         ph = ",".join("?" * len(VIDEO_TYPES))
+        decided = db.execute(f"SELECT type,start,end FROM issues WHERE media_id=? AND decision!='pending' AND type IN ({ph})",
+                             (mid, *VIDEO_TYPES)).fetchall()
+        found = [i for i in found if not any(t == i["type"] and min(e, i["end"]) - max(s, i["start"]) > 0 for t, s, e in decided)]
         db.execute("DELETE FROM scenes WHERE media_id=?", (mid,))
         db.execute(f"DELETE FROM issues WHERE media_id=? AND decision='pending' AND type IN ({ph})", (mid, *VIDEO_TYPES))
         db.executemany("INSERT INTO scenes VALUES(?,?,?,?,?,?,?,?,?,?)",
