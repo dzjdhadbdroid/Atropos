@@ -1,8 +1,8 @@
 name: build-windows
 on:
   workflow_dispatch: {}
-  release:
-    types: [published]
+  push:
+    branches: [main]
 permissions:
   contents: write
 jobs:
@@ -14,6 +14,7 @@ jobs:
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
+      - run: python make_icon.py
       - run: npm install
       - run: npx tauri icon app-icon.png
       - run: npm run tauri build
@@ -21,9 +22,10 @@ jobs:
         with:
           name: atropos-windows
           path: src-tauri/target/release/bundle/nsis/*.exe
-      - name: Joindre l'installateur à la release
-        if: github.event_name == 'release'
+      - name: Publier la release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" src-tauri/target/release/bundle/nsis/*.exe --clobber
+        run: |
+          TAG="v0.1.${{ github.run_number }}"
+          gh release create "$TAG" src-tauri/target/release/bundle/nsis/*.exe --prerelease --title "ATROPOS $TAG" --notes "Version de test, non signée." --target "${{ github.sha }}"
